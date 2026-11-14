@@ -4,6 +4,7 @@ import { fetchArxivQuery } from './arxiv.js';
 import { fetchPubmedPapers } from './pubmed.js';
 import { MEDAI_CONF, MEDAI_JOURNALS, buildArxivMedQuery, detectVenue, isMedical } from './sources.js';
 import { rankPapers } from './ranker.js';
+import { enrichVenuesFromS2 } from './s2.js';
 
 export function wantsMedai(categories) {
   return categories.includes(MEDAI_JOURNALS) || categories.includes(MEDAI_CONF);
@@ -32,6 +33,11 @@ export async function fetchMedaiCandidates(categories, env, now = new Date()) {
       .then((papers) => papers
         .filter((p) => p.published && new Date(p.published) >= freshCutoff && isMedical(p))
         .map((p) => ({ ...p, venue: detectVenue(p.comment, p.journalRef), source: 'arxiv-med' })))
+      .then(async (papers) => {
+        const n = await enrichVenuesFromS2(papers, env);
+        if (n) console.log(`Semantic Scholar added venues for ${n} arXiv paper(s)`);
+        return papers;
+      })
       .catch((e) => {
         console.error('arXiv medical fetch failed:', e?.message || e);
         return [];

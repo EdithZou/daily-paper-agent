@@ -109,11 +109,33 @@ const VENUES = [
   { re: /\bJBHI\b|journal of biomedical and health informatics/i, name: 'IEEE JBHI', score: 3 },
 ];
 
+// Full venue names (as Semantic Scholar / DBLP / comments spell them) → short names,
+// applied before VENUES matching.
+const ALIASES = [
+  [/medical image computing and computer[- ]assisted intervention/gi, 'MICCAI'],
+  [/(IEEE\/CVF )?(conference on )?computer vision and pattern recognition/gi, 'CVPR'],
+  [/(IEEE\/CVF )?international conference on computer vision/gi, 'ICCV'],
+  [/european conference on computer vision/gi, 'ECCV'],
+  [/(conference on )?neural information processing systems/gi, 'NeurIPS'],
+  [/international conference on learning representations/gi, 'ICLR'],
+  [/international conference on machine learning/gi, 'ICML'],
+  [/AAAI conference on artificial intelligence/gi, 'AAAI'],
+  [/international joint conference on artificial intelligence/gi, 'IJCAI'],
+  [/knowledge discovery and data mining/gi, 'KDD'],
+  [/annual meeting of the association for computational linguistics/gi, 'ACL'],
+  [/empirical methods in natural language processing/gi, 'EMNLP'],
+  [/the web conference/gi, 'WWW'],
+  [/conference on health, inference,? and learning/gi, 'CHIL'],
+  [/\bmed(ical)? image anal\.?/gi, 'Medical Image Analysis'],
+  [/\bIEEE trans(actions)? (on )?med(ical)? imaging\b/gi, 'IEEE TMI'],
+];
+
 const NOT_ACCEPTED = /\b(submitted|under review|in submission|preprint submitted)\b/i;
 
 // Returns { name, score } or null.
 export function detectVenue(comment, journalRef) {
-  const text = `${comment || ''} ${journalRef || ''}`;
+  let text = `${comment || ''} ${journalRef || ''}`;
+  for (const [re, short] of ALIASES) text = text.replace(re, short);
   if (!text.trim()) return null;
   for (const v of VENUES) {
     const m = text.match(v.re);
