@@ -12,6 +12,9 @@ const ARXIV_CATEGORIES = [
   { id: 'cs.HC',   label: 'cs.HC · 人机交互' },
   { id: 'cs.CR',   label: 'cs.CR · 安全密码' },
   { id: 'stat.ML', label: 'stat.ML · 统计机器学习' },
+  // Pseudo-categories: enable the medical-AI feed (handled by backend/src/medai.js)
+  { id: 'medai:journals', label: '医学智能 · 顶刊（Nature 系列 / TMI / MedIA）' },
+  { id: 'medai:conf',     label: '医学智能 · 顶会（MICCAI / CVPR / NeurIPS …）' },
 ];
 
 const CHIP_ON  = ['bg-slate-900', 'text-white', 'border-slate-900'];
@@ -126,7 +129,7 @@ function init() {
     const data = collectFormData();
 
     if (data.categories.length === 0) {
-      showToast('请至少选择一个 arXiv 分类', false);
+      showToast('请至少选择一个分类或来源', false);
       return;
     }
 

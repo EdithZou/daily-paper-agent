@@ -1,0 +1,124 @@
+// Source definitions for the "医学智能" (medical AI) feed.
+//
+// Subscribers opt in by adding these pseudo-categories to their `categories`
+// array (no schema change needed):
+//   medai:journals — Nature 系列 / IEEE TMI / MedIA etc. via PubMed
+//   medai:conf     — arXiv medical-AI papers, boosted when the arXiv comment
+//                    says they were accepted at a top venue (MICCAI, CVPR, …)
+
+export const MEDAI_JOURNALS = 'medai:journals';
+export const MEDAI_CONF = 'medai:conf';
+
+// PubMed journal abbreviations ([ta]) → display name + venue score.
+// `filter: true` journals are broad, so only AI + medical papers are kept.
+export const JOURNALS = [
+  { ta: 'Nature', name: 'Nature', score: 7, filter: true },
+  { ta: 'Nat Med', name: 'Nature Medicine', score: 7, filter: true },
+  { ta: 'Nat Biomed Eng', name: 'Nature Biomedical Engineering', score: 7, filter: true },
+  { ta: 'Nat Mach Intell', name: 'Nature Machine Intelligence', score: 7, filter: true },
+  { ta: 'Nat Commun', name: 'Nature Communications', score: 5, filter: true },
+  { ta: 'Nat Methods', name: 'Nature Methods', score: 5, filter: true },
+  { ta: 'NPJ Digit Med', name: 'npj Digital Medicine', score: 5, filter: true },
+  { ta: 'Lancet Digit Health', name: 'Lancet Digital Health', score: 5, filter: true },
+  { ta: 'IEEE Trans Med Imaging', name: 'IEEE TMI', score: 6, filter: false },
+  { ta: 'Med Image Anal', name: 'Medical Image Analysis', score: 6, filter: false },
+  { ta: 'IEEE J Biomed Health Inform', name: 'IEEE JBHI', score: 3, filter: true },
+  { ta: 'Ultrasound Med Biol', name: 'Ultrasound Med Biol', score: 3, filter: true },
+];
+
+const AI_TERMS = [
+  'deep learning', 'artificial intelligence', 'machine learning', 'neural network',
+  'foundation model', 'large language model', 'transformer', 'convolutional',
+  'self-supervised', 'generative model', 'diffusion model', 'vision-language',
+];
+
+const MED_TERMS = [
+  'medical', 'clinical', 'patient', 'patients', 'imaging', 'diagnosis', 'diagnostic',
+  'pathology', 'radiology', 'ultrasound', 'MRI', 'computed tomography', 'endoscopy',
+  'disease', 'cancer', 'surgery', 'electronic health records',
+];
+
+function orTerms(terms) {
+  return terms.map((t) => `"${t}"[tiab]`).join(' OR ');
+}
+
+export function buildPubmedQuery() {
+  const strict = JOURNALS.filter((j) => !j.filter).map((j) => `"${j.ta}"[ta]`).join(' OR ');
+  const broad = JOURNALS.filter((j) => j.filter).map((j) => `"${j.ta}"[ta]`).join(' OR ');
+  const excludeTypes = ['editorial', 'comment', 'news', 'published erratum', 'letter', 'retraction of publication']
+    .map((t) => `"${t}"[pt]`).join(' OR ');
+  return `((${strict}) OR ((${broad}) AND (${orTerms(AI_TERMS)}) AND (${orTerms(MED_TERMS)}))) NOT (${excludeTypes})`;
+}
+
+export function journalInfo(isoAbbrev, fullTitle) {
+  const norm = (s) => (s || '').toLowerCase().replace(/[.\s]+/g, ' ').trim();
+  const a = norm(isoAbbrev);
+  const hit = JOURNALS.find((j) => norm(j.ta) === a);
+  if (hit) return hit;
+  return { name: fullTitle || isoAbbrev || 'Journal', score: 2 };
+}
+
+// arXiv query for medical-AI preprints.
+const ARXIV_MED_CATS = ['cs.CV', 'eess.IV', 'cs.LG', 'cs.AI', 'cs.CL', 'physics.med-ph'];
+const ARXIV_MED_TERMS = [
+  'medical', 'clinical', 'ultrasound', 'echocardiography', 'pathology', 'histopathology',
+  'radiology', 'MRI', '"computed tomography"', 'endoscopy', 'fundus', 'mammography',
+  '"whole slide"', 'patient', 'lesion', 'tumor', 'surgical', 'X-ray',
+];
+
+export function buildArxivMedQuery() {
+  const cats = ARXIV_MED_CATS.map((c) => `cat:${c}`).join(' OR ');
+  const terms = ARXIV_MED_TERMS.map((t) => `abs:${t}`).join(' OR ');
+  return `(${cats}) AND (${terms})`;
+}
+
+// Venue detection from arXiv comment / journal_ref.
+const VENUES = [
+  { re: /\bnature\s+(medicine|biomedical engineering|machine intelligence|communications|methods)\b|\bnpj\s+digital medicine\b|\blancet digital health\b/i, name: 'Nature 系列/顶刊', score: 7 },
+  { re: /transactions on medical imaging|\bIEEE[\s-]*TMI\b|\bTMI\b/, name: 'IEEE TMI', score: 6 },
+  { re: /medical image analysis|\bMedIA\b/i, name: 'Medical Image Analysis', score: 6 },
+  { re: /\bMICCAI\b/i, name: 'MICCAI', score: 5 },
+  { re: /\b(CVPR|ICCV|ECCV)\b/, name: null, score: 5 },
+  { re: /\b(NeurIPS|ICLR|ICML)\b/, name: null, score: 5 },
+  { re: /\b(AAAI|IJCAI|KDD)\b/, name: null, score: 5 },
+  { re: /\bACM\s*(MM|Multimedia)\b|\bACMMM\b/i, name: 'ACM MM', score: 5 },
+  { re: /\b(TPAMI|IEEE Transactions on Pattern Analysis)\b/i, name: 'TPAMI', score: 6 },
+  { re: /\b(MIDL|IPMI)\b/, name: null, score: 3 },
+  { re: /\bISBI\b/, name: 'ISBI', score: 2 },
+  { re: /\bJBHI\b|journal of biomedical and health informatics/i, name: 'IEEE JBHI', score: 3 },
+];
+
+const NOT_ACCEPTED = /\b(submitted|under review|in submission|preprint submitted)\b/i;
+
+// Returns { name, score } or null.
+export function detectVenue(comment, journalRef) {
+  const text = `${comment || ''} ${journalRef || ''}`;
+  if (!text.trim()) return null;
+  for (const v of VENUES) {
+    const m = text.match(v.re);
+    if (!m) continue;
+    let name = v.name || m[1] || m[0];
+    let score = v.score;
+    if (NOT_ACCEPTED.test(text) && !journalRef) {
+      name = `投稿 ${name}`;
+      score = Math.floor(score * 0.3);
+    } else if (/\b(workshops?|challenge)\b/i.test(text)) {
+      name = `${name} Workshop`;
+      score = Math.floor(score * 0.5);
+    }
+    return { name, score };
+  }
+  return null;
+}
+
+// arXiv's search is stemmed and loose, so re-check locally: keep a paper if it
+// mentions an imaging modality / medical-imaging phrase, or >= 2 general terms.
+const STRONG_MED = /\b(medical|ultrasound|ultrasonograph\w*|sonograph\w*|echocardiograph\w*|histopatholog\w*|(digital|computational) pathology|pathology (images?|slides?)|radiolog\w*|MRI|fMRI|computed tomography|CT scans?|endoscop\w*|colonoscop\w*|fundus|retinal|OCT|mammograph\w*|whole[- ]slide|WSI|X-ray|chest radiograph\w*|dermoscop\w*|EHR|electronic health records?)\b/i;
+const WEAK_MED = /\b(clinical|clinician\w*|patients?|lesions?|tumou?rs?|surg(ery|ical)|diagnos\w*|disease\w*|cancer\w*|hospital\w*|biomedical|healthcare|pathology)\b/gi;
+
+export function isMedical(paper) {
+  const text = `${paper.title || ''} ${paper.summary || ''}`;
+  if (STRONG_MED.test(text)) return true;
+  const hits = new Set((text.match(WEAK_MED) || []).map((s) => s.toLowerCase()));
+  return hits.size >= 2;
+}

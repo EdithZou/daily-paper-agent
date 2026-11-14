@@ -253,6 +253,23 @@ web/ (static page) ──POST /api/subscribe──▶ backend/ (Cloudflare Worke
 | `backend/schema.sql` | D1 schema: `subscriptions` + `sends` (per-paper-per-channel dedup) |
 | `backend/wrangler.toml` | D1 binding, cron trigger, non-secret vars (`EMAIL_FROM`, `ALLOWED_ORIGIN`) |
 
+### Medical-AI Feed (医学智能精选)
+
+Two extra source chips in the subscription form append a separate section
+to the daily email, similar to what WeChat accounts covering medical AI
+push. They are stored as pseudo-categories in `subscriptions.categories`,
+so no schema change is needed:
+
+| Chip | Source | What it picks |
+|------|--------|---------------|
+| `medai:journals` | PubMed E-utilities (last 7 days by Entrez date) | IEEE TMI, Medical Image Analysis (all papers); Nature / Nat Med / Nat Biomed Eng / Nat Mach Intell / Nat Commun / Nat Methods / npj Digit Med / Lancet Digit Health / JBHI / UMB (AI + medical papers only) |
+| `medai:conf` | arXiv medical-AI query (last 96 h) | Papers whose arXiv comment / journal_ref says they were accepted at MICCAI, CVPR/ICCV/ECCV, NeurIPS/ICLR/ICML, AAAI/IJCAI/KDD, ACM MM, TPAMI, TMI, MedIA, Nature-family… ("submitted to", workshops and challenges score lower) |
+
+Slots: `clamp(ceil(top_n / 2), 5, 10)`, split evenly between journals and
+conferences, ranked by venue tier + your keywords. Journal lists, venue
+patterns and scores live in `backend/src/sources.js`. Optional Worker
+secrets `NCBI_API_KEY` / `NCBI_EMAIL` raise PubMed rate limits.
+
 ### Deploy the Worker
 
 Prereqs: a free Cloudflare account, a [Resend](https://resend.com) account

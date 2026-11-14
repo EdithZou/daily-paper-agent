@@ -5,6 +5,13 @@ const MAX_RETRY_AFTER_MS = 30000;
 
 export async function fetchArxivPapers(categories, maxResults = 100) {
   const query = categories.map((c) => `cat:${c}`).join('+OR+');
+  return fetchArxivQuery(query, maxResults);
+}
+
+// `searchQuery` may be a raw arXiv query string (e.g. "(cat:cs.CV) AND (abs:medical)");
+// spaces are encoded as '+', other reserved characters are percent-encoded.
+export async function fetchArxivQuery(searchQuery, maxResults = 100) {
+  const query = encodeURIComponent(searchQuery).replace(/%20/g, '+').replace(/%2B/g, '+');
   const url = `${ENDPOINT}?search_query=${query}&sortBy=submittedDate&sortOrder=descending&max_results=${maxResults}`;
   const totalAttempts = BACKOFFS_MS.length + 1;
 
@@ -56,6 +63,8 @@ function parseAtom(xml) {
       updated: take(block, 'updated'),
       authors: [...block.matchAll(/<author>\s*<name>([^<]+)<\/name>\s*<\/author>/g)].map((x) => x[1].trim()),
       categories: [...block.matchAll(/<category\s+term="([^"]+)"/g)].map((x) => x[1]),
+      comment: clean(take(block, 'arxiv:comment')),
+      journalRef: clean(take(block, 'arxiv:journal_ref')),
     });
   }
   return entries;
