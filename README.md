@@ -262,11 +262,13 @@ so no schema change is needed:
 
 | Chip | Source | What it picks |
 |------|--------|---------------|
-| `medai:journals` | PubMed E-utilities (last 7 days by Entrez date) | IEEE TMI, Medical Image Analysis (all papers); Nature / Nat Med / Nat Biomed Eng / Nat Mach Intell / Nat Commun / Nat Methods / npj Digit Med / Lancet Digit Health / JBHI / UMB (AI + medical papers only) |
-| `medai:conf` | arXiv medical-AI query (last 96 h) | Papers whose arXiv comment / journal_ref says they were accepted at MICCAI, CVPR/ICCV/ECCV, NeurIPS/ICLR/ICML, AAAI/IJCAI/KDD, ACM MM, TPAMI, TMI, MedIA, Nature-family… ("submitted to", workshops and challenges score lower) |
+| `medai:journals` | PubMed E-utilities (last 7 days by Entrez date) | IEEE TMI, Medical Image Analysis, NEJM AI, Radiology: AI (all papers); Nature / Nat Med / Nat Biomed Eng / Nat Mach Intell / Nat Commun / Nat Methods / npj Digit Med / Lancet Digit Health / NEJM / Lancet / JAMA / JAMA Netw Open / JAMIA / Cell Rep Med / JBHI / UMB (AI + medical/health papers only) |
+| `medai:conf` | arXiv medical-AI + AI-for-healthcare query (last 96 h; imaging, EHR, clinical notes, ECG/EEG, wearables…) | Papers whose arXiv comment / journal_ref says they were accepted at MICCAI, CVPR/ICCV/ECCV, NeurIPS/ICLR/ICML, AAAI/IJCAI/KDD, ACL/EMNLP/NAACL/WWW/SIGIR, CHIL/ML4H, ACM MM, TPAMI, TMI, MedIA, NEJM AI, Nature-family… ("submitted to", workshops and challenges score lower) |
 
 Slots: `clamp(ceil(top_n / 2), 5, 10)`, split evenly between journals and
-conferences, ranked by venue tier + your keywords. Journal lists, venue
+conferences, ranked by venue tier + your keywords; about a third of the
+slots are reserved for non-imaging AI-for-healthcare papers (EHR, clinical
+LLMs, risk prediction, wearables) so imaging papers don't crowd them out. Journal lists, venue
 patterns and scores live in `backend/src/sources.js`. Optional Worker
 secrets `NCBI_API_KEY` / `NCBI_EMAIL` raise PubMed rate limits.
 

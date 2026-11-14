@@ -13,8 +13,8 @@ const ARXIV_CATEGORIES = [
   { id: 'cs.CR',   label: 'cs.CR · 安全密码' },
   { id: 'stat.ML', label: 'stat.ML · 统计机器学习' },
   // Pseudo-categories: enable the medical-AI feed (handled by backend/src/medai.js)
-  { id: 'medai:journals', label: '医学智能 · 顶刊（Nature 系列 / TMI / MedIA）' },
-  { id: 'medai:conf',     label: '医学智能 · 顶会（MICCAI / CVPR / NeurIPS …）' },
+  { id: 'medai:journals', label: '医学智能 · 顶刊（Nature 系列 / NEJM AI / TMI / MedIA）' },
+  { id: 'medai:conf',     label: '医学智能 · 顶会（MICCAI / CVPR / NeurIPS / KDD / ACL / CHIL …）' },
 ];
 
 const CHIP_ON  = ['bg-slate-900', 'text-white', 'border-slate-900'];

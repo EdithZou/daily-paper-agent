@@ -62,5 +62,32 @@ export function selectMedai(candidates, keywords, slots) {
     const fill = scored.filter((p) => !isTopVenue(p) && p.kwScore > 0).sort(byScore);
     picked.push(...fill.slice(0, slots - picked.length));
   }
-  return picked.sort(byScore);
+  return ensureHealthcareShare(picked, scored, slots, isTopVenue, byScore);
+}
+
+// Imaging papers dominate venue scores, so reserve ~1/3 of the slots for
+// AI-for-healthcare papers (EHR, clinical LLMs, prediction, wearables …).
+const IMAGING_TITLE = /\b(imag(e|es|ing)|segment\w*|MRI|CT|PET|ultrasound|sonograph\w*|echocardiograph\w*|radiograph\w*|radiolog\w*|patholog\w*|histolog\w*|whole[- ]slide|WSI|endoscop\w*|colonoscop\w*|X-ray|fundus|retinal|OCT|mammograph\w*|tomograph\w*|scans?|reconstruction|registration|SAM)\b/i;
+
+const IMAGING_ABS = new RegExp(IMAGING_TITLE.source.replace('|scans?|reconstruction|registration|SAM', '|video'), 'gi');
+
+// Imaging if the title says so, or the abstract mentions imaging terms >= 3 times.
+export function isImaging(p) {
+  if (IMAGING_TITLE.test(p.title || '')) return true;
+  return ((p.summary || '').match(IMAGING_ABS) || []).length >= 3;
+}
+
+function ensureHealthcareShare(picked, scored, slots, isTopVenue, byScore) {
+  const want = Math.floor(slots / 3);
+  const have = picked.filter((p) => !isImaging(p)).length;
+  if (have >= want) return picked.sort(byScore);
+  const ids = new Set(picked.map((p) => p.id));
+  const extra = scored
+    .filter((p) => !ids.has(p.id) && !isImaging(p) && (isTopVenue(p) || p.kwScore > 0))
+    .sort(byScore)
+    .slice(0, want - have);
+  // Drop the lowest-scoring imaging picks to make room.
+  const imaging = picked.filter(isImaging).sort(byScore);
+  const keepImaging = imaging.slice(0, Math.max(0, slots - (picked.length - imaging.length) - extra.length));
+  return [...picked.filter((p) => !isImaging(p)), ...keepImaging, ...extra].sort(byScore);
 }

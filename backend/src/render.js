@@ -62,7 +62,7 @@ export function renderEmailHtml(papers, dateStr, medai = []) {
     ? `${medai.length ? sectionTitleHtml('arXiv 新论文') : ''}<ul style="padding:0;margin:0">${papers.map((p, i) => renderItemHtml(p, i + 1)).join('')}</ul>`
     : '';
   const medaiHtml = medai.length
-    ? `${sectionTitleHtml('医学智能精选 · Nature 系列 / TMI / MedIA / 顶会')}<ul style="padding:0;margin:0">${medai.map((p, i) => renderItemHtml(p, papers.length + i + 1)).join('')}</ul>`
+    ? `${sectionTitleHtml('医学智能精选 · 医学影像 & AI for Healthcare')}<ul style="padding:0;margin:0">${medai.map((p, i) => renderItemHtml(p, papers.length + i + 1)).join('')}</ul>`
     : '';
   const heading = medai.length ? '每日论文' : '每日 arXiv 论文';
   return `<!doctype html><html><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:680px;margin:0 auto;padding:24px;color:#0f172a;background:#f8fafc">
