@@ -51,7 +51,7 @@ async function processOne(sub, now, env) {
     const taken = new Set(top.map((p) => p.id));
     const candidates = (await fetchMedaiCandidates(allCats, env, now))
       .filter((p) => !sentSet.has(p.id) && !taken.has(p.id));
-    medai = selectMedai(dedupeById(candidates), sub.keywords || '', medaiSlots(sub.top_n));
+    medai = selectMedai(dedupeById(candidates), sub.keywords || '', medaiSlots());
   }
 
   if (top.length === 0 && medai.length === 0) return;

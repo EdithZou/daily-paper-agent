@@ -262,19 +262,20 @@ so no schema change is needed:
 
 | Chip | Source | What it picks |
 |------|--------|---------------|
-| `medai:journals` | PubMed E-utilities (last 7 days by Entrez date) | IEEE TMI, Medical Image Analysis, NEJM AI, Radiology: AI (all papers); Nature / Nat Med / Nat Biomed Eng / Nat Mach Intell / Nat Commun / Nat Methods / npj Digit Med / Lancet Digit Health / NEJM / Lancet / JAMA / JAMA Netw Open / JAMIA / Cell Rep Med / JBHI / UMB (AI + medical/health papers only) |
-| `medai:conf` | arXiv medical-AI + AI-for-healthcare query (last 96 h; imaging, EHR, clinical notes, ECG/EEG, wearables…) | Papers whose arXiv comment / journal_ref says they were accepted at MICCAI, CVPR/ICCV/ECCV, NeurIPS/ICLR/ICML, AAAI/IJCAI/KDD, ACL/EMNLP/NAACL/WWW/SIGIR, CHIL/ML4H, ACM MM, TPAMI, TMI, MedIA, NEJM AI, Nature-family… ("submitted to", workshops and challenges score lower) |
+| `medai:journals` | PubMed E-utilities (last 7 days by Entrez date) | IEEE TMI, Medical Image Analysis, NEJM AI, Radiology: AI, IEEE JBHI (all papers); Science / Sci Transl Med / Sci Robot / Sci Adv, IEEE TPAMI / TBME / TIP / TNNLS / TCYB / TVCG / TNSRE / T-MRB / TRPMS / TBioCAS, Nature / Nat Med / Nat Biomed Eng / Nat Mach Intell / Nat Commun / Nat Methods / npj Digit Med / Lancet Digit Health / NEJM / Lancet / JAMA / JAMA Netw Open / JAMIA / Cell Rep Med / UMB (AI + medical/health papers only, re-checked locally) |
+| `medai:conf` | arXiv medical-AI + AI-for-healthcare query (last 96 h; imaging, EHR, clinical notes, ECG/EEG, wearables…) | Papers whose arXiv comment / journal_ref says they were accepted at MICCAI, CVPR/ICCV/ECCV, NeurIPS/ICLR/ICML, AAAI/IJCAI/KDD, ACL/EMNLP/NAACL/WWW/SIGIR, CHIL/ML4H, ICRA/IROS/RSS/CoRL, WACV/BMVC/ACCV, IPCAI/ICASSP, ACM MM, IEEE Trans (TBME/TIP/TUFFC/…), RA-L, TPAMI, TMI, MedIA, NEJM AI, Nature-family… ("submitted to", workshops and challenges score lower) |
 
 arXiv papers whose comment names no venue are looked up once per run via
 the Semantic Scholar batch API (keyless; `SEMANTIC_SCHOLAR_API_KEY` secret
 optional), which catches camera-ready versions posted without a comment.
 
-Slots: `clamp(ceil(top_n / 2), 5, 10)`, split evenly between journals and
+Slots: a fixed 8 per email (`MEDAI_SLOTS` in `medai.js`), split evenly between journals and
 conferences, ranked by venue tier + your keywords; about a third of the
 slots are reserved for non-imaging AI-for-healthcare papers (EHR, clinical
 LLMs, risk prediction, wearables) so imaging papers don't crowd them out. Journal lists, venue
-patterns and scores live in `backend/src/sources.js`. Optional Worker
-secrets `NCBI_API_KEY` / `NCBI_EMAIL` raise PubMed rate limits.
+patterns and scores live in `backend/src/sources.js`. NCBI limits keyless clients per IP and Cloudflare egress IPs are shared, so
+PubMed calls retry on 429 and are never edge-cached; setting the free
+`NCBI_API_KEY` Worker secret (per-key limit) makes this reliable.
 
 ### Deploy the Worker
 

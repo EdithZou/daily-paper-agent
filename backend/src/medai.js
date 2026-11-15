@@ -2,7 +2,7 @@
 // accepted at top venues, scored by venue tier + the subscriber's keywords.
 import { fetchArxivQuery } from './arxiv.js';
 import { fetchPubmedPapers } from './pubmed.js';
-import { MEDAI_CONF, MEDAI_JOURNALS, buildArxivMedQuery, detectVenue, isMedical } from './sources.js';
+import { MEDAI_CONF, MEDAI_JOURNALS, buildArxivMedQuery, detectVenue, isMedical, isMedicalJournalPaper, medicalRelevance } from './sources.js';
 import { rankPapers } from './ranker.js';
 import { enrichVenuesFromS2 } from './s2.js';
 
@@ -14,8 +14,11 @@ export function wantsMedai(categories) {
 // back further than the main feed; the `sends` table prevents repeats.
 const MEDAI_ARXIV_WINDOW_HOURS = 96;
 
-export function medaiSlots(topN) {
-  return Math.min(10, Math.max(5, Math.ceil(topN / 2)));
+// Fixed number of medical-AI papers per email, independent of top_n.
+export const MEDAI_SLOTS = 8;
+
+export function medaiSlots() {
+  return MEDAI_SLOTS;
 }
 
 // Returns candidate papers (unranked) for the selected medai sources.
@@ -23,7 +26,11 @@ export async function fetchMedaiCandidates(categories, env, now = new Date()) {
   const freshCutoff = new Date(now.getTime() - MEDAI_ARXIV_WINDOW_HOURS * 3600 * 1000);
   const tasks = [];
   if (categories.includes(MEDAI_JOURNALS)) {
-    tasks.push(fetchPubmedPapers(env).catch((e) => {
+    // PubMed's [tiab] filter is loose for broad journals (Science, TPAMI …), so
+    // re-check that those papers are actually medical.
+    tasks.push(fetchPubmedPapers(env)
+      .then((papers) => papers.filter((p) => !p.broadJournal || isMedicalJournalPaper(p)))
+      .catch((e) => {
       console.error('PubMed fetch failed:', e?.message || e);
       return [];
     }));
@@ -51,7 +58,7 @@ export async function fetchMedaiCandidates(categories, env, now = new Date()) {
 // without a top venue only fill remaining slots when they match keywords.
 export function selectMedai(candidates, keywords, slots) {
   const scored = rankPapers(candidates, keywords, candidates.length)
-    .map((p) => ({ ...p, kwScore: p.score, score: p.score + (p.venue?.score || 0) }));
+    .map((p) => ({ ...p, kwScore: p.score, score: p.score + (p.venue?.score || 0) + medicalRelevance(p) }));
   const byScore = (a, b) => b.score - a.score || (b.published || '').localeCompare(a.published || '');
   // Accepted / published venues score >= 3; "submitted to X", workshops and challenges score lower.
   const isTopVenue = (p) => p.venue && p.venue.score >= 3;
@@ -65,7 +72,10 @@ export function selectMedai(candidates, keywords, slots) {
     picked.push(...rest.slice(0, slots - picked.length));
   }
   if (picked.length < slots) {
-    const fill = scored.filter((p) => !isTopVenue(p) && p.kwScore > 0).sort(byScore);
+    // Keyword-matching preprints first, then the most clearly medical ones,
+    // so the section is always full.
+    const fill = scored.filter((p) => !isTopVenue(p))
+      .sort((a, b) => (b.kwScore > 0) - (a.kwScore > 0) || byScore(a, b));
     picked.push(...fill.slice(0, slots - picked.length));
   }
   return ensureHealthcareShare(picked, scored, slots, isTopVenue, byScore);
@@ -89,7 +99,7 @@ function ensureHealthcareShare(picked, scored, slots, isTopVenue, byScore) {
   if (have >= want) return picked.sort(byScore);
   const ids = new Set(picked.map((p) => p.id));
   const extra = scored
-    .filter((p) => !ids.has(p.id) && !isImaging(p) && (isTopVenue(p) || p.kwScore > 0))
+    .filter((p) => !ids.has(p.id) && !isImaging(p) && (isTopVenue(p) || p.kwScore > 0 || medicalRelevance(p) >= 2))
     .sort(byScore)
     .slice(0, want - have);
   // Drop the lowest-scoring imaging picks to make room.

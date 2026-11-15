@@ -19,7 +19,7 @@ export async function fetchArxivQuery(searchQuery, maxResults = 100) {
   for (let attempt = 0; attempt < totalAttempts; attempt++) {
     const r = await fetch(url, {
       headers: { 'User-Agent': UA, 'Accept': 'application/atom+xml' },
-      cf: { cacheTtl: 600, cacheEverything: true },
+      cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': 600, '300-599': 0 } },
     });
     if (r.ok) return parseAtom(await r.text());
     lastStatus = r.status;

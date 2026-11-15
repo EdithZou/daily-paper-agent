@@ -4,6 +4,24 @@ import { buildPubmedQuery, journalInfo } from './sources.js';
 const ESEARCH = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi';
 const EFETCH = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi';
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Without an API key NCBI rate-limits per IP, and Cloudflare egress IPs are
+// shared, so 429s are common: retry with backoff (honouring Retry-After).
+async function ncbiFetch(url, label) {
+  const waits = [1500, 4000, 8000, 15000];
+  for (let i = 0; ; i++) {
+    // No edge cache: a cached 429 would poison every retry for the same URL.
+    const r = await fetch(url);
+    if (r.ok) return r;
+    if ((r.status !== 429 && r.status < 500) || i >= waits.length) {
+      throw new Error(`PubMed ${label} ${r.status}`);
+    }
+    const ra = Number(r.headers.get('Retry-After'));
+    await sleep(Number.isFinite(ra) && ra > 0 ? Math.min(ra * 1000, 20000) : waits[i] + Math.random() * 500);
+  }
+}
+
 function commonParams(env) {
   const p = new URLSearchParams({ db: 'pubmed', tool: 'daily-paper-agent' });
   if (env?.NCBI_EMAIL) p.set('email', env.NCBI_EMAIL);
@@ -11,7 +29,7 @@ function commonParams(env) {
   return p;
 }
 
-export async function fetchPubmedPapers(env, { days = 7, max = 40 } = {}) {
+export async function fetchPubmedPapers(env, { days = 7, max = 80 } = {}) {
   const sp = commonParams(env);
   sp.set('term', buildPubmedQuery());
   sp.set('reldate', String(days));
@@ -20,16 +38,15 @@ export async function fetchPubmedPapers(env, { days = 7, max = 40 } = {}) {
   sp.set('sort', 'pub_date');
   sp.set('retmode', 'json');
 
-  const r = await fetch(`${ESEARCH}?${sp}`, { cf: { cacheTtl: 1800, cacheEverything: true } });
-  if (!r.ok) throw new Error(`PubMed esearch ${r.status}`);
+  const r = await ncbiFetch(`${ESEARCH}?${sp}`, 'esearch');
   const ids = (await r.json())?.esearchresult?.idlist || [];
   if (ids.length === 0) return [];
 
   const fp = commonParams(env);
   fp.set('id', ids.join(','));
   fp.set('retmode', 'xml');
-  const r2 = await fetch(`${EFETCH}?${fp}`, { cf: { cacheTtl: 1800, cacheEverything: true } });
-  if (!r2.ok) throw new Error(`PubMed efetch ${r2.status}`);
+  await sleep(400);
+  const r2 = await ncbiFetch(`${EFETCH}?${fp}`, 'efetch');
   return parsePubmedXml(await r2.text());
 }
 
@@ -74,6 +91,7 @@ export function parsePubmedXml(xml) {
       authors,
       categories: [j.name],
       venue: { name: j.name, score: j.score },
+      broadJournal: j.filter !== false,
       source: 'pubmed',
     });
   }
