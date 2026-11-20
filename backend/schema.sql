@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS sends (
   channel TEXT NOT NULL,
   status TEXT NOT NULL,
   error TEXT,
+  title TEXT,
   sent_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(subscription_id, paper_id, channel)
 );

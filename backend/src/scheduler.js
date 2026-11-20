@@ -4,6 +4,7 @@ import { summarize } from './summarizer.js';
 import { pushEmail, pushTelegram, pushServerChan } from './push.js';
 import { renderEmailHtml, renderMarkdown } from './render.js';
 import { fetchMedaiCandidates, medaiSlots, selectMedai, wantsMedai } from './medai.js';
+import { SentIndex } from './dedup.js';
 
 const FRESH_WINDOW_HOURS = 36;
 
@@ -29,11 +30,12 @@ async function processOne(sub, now, env) {
   const arxivCats = allCats.filter((c) => !c.startsWith('medai:'));
   const cutoff = new Date(now.getTime() - FRESH_WINDOW_HOURS * 3600 * 1000);
 
-  const sent = await env.DB
-    .prepare('SELECT paper_id FROM sends WHERE subscription_id = ?')
+  const sentRows = await env.DB
+    .prepare('SELECT paper_id, title FROM sends WHERE subscription_id = ?')
     .bind(sub.id)
     .all();
-  const sentSet = new Set(sent.results.map((r) => r.paper_id));
+  // Matches by version-less arXiv id and by fuzzy title (preprint vs journal version).
+  const sent = new SentIndex(sentRows.results);
 
   let top = [];
   if (arxivCats.length) {
@@ -42,16 +44,27 @@ async function processOne(sub, now, env) {
       const t = p.published ? new Date(p.published) : null;
       return t && t >= cutoff;
     });
-    const unsent = fresh.filter((p) => !sentSet.has(p.id));
-    top = rankPapers(unsent, sub.keywords || '', sub.top_n);
+    for (const p of rankPapers(fresh, sub.keywords || '', fresh.length)) {
+      if (top.length >= sub.top_n) break;
+      if (sent.has(p)) continue;
+      top.push(p);
+      sent.add(p.id, p.title);
+    }
   }
 
   let medai = [];
   if (wantsMedai(allCats)) {
-    const taken = new Set(top.map((p) => p.id));
-    const candidates = (await fetchMedaiCandidates(allCats, env, now))
-      .filter((p) => !sentSet.has(p.id) && !taken.has(p.id));
-    medai = selectMedai(dedupeById(candidates), sub.keywords || '', medaiSlots());
+    // Higher venue first, so a journal version wins over its arXiv preprint.
+    const fetched = (await fetchMedaiCandidates(allCats, env, now))
+      .sort((a, b) => (b.venue?.score || 0) - (a.venue?.score || 0));
+    const batch = new SentIndex();
+    const candidates = [];
+    for (const p of fetched) {
+      if (sent.has(p) || batch.has(p)) continue;
+      batch.add(p.id, p.title);
+      candidates.push(p);
+    }
+    medai = selectMedai(candidates, sub.keywords || '', medaiSlots());
   }
 
   if (top.length === 0 && medai.length === 0) return;
@@ -71,9 +84,9 @@ async function processOne(sub, now, env) {
   for (const p of [...top, ...medai]) {
     for (const [channel, result] of Object.entries(dispatch)) {
       stmts.push(env.DB.prepare(`
-        INSERT OR IGNORE INTO sends (subscription_id, paper_id, channel, status, error)
-        VALUES (?, ?, ?, ?, ?)
-      `).bind(sub.id, p.id, channel, result.ok ? 'ok' : 'fail', result.error || null));
+        INSERT OR IGNORE INTO sends (subscription_id, paper_id, channel, status, error, title)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).bind(sub.id, p.id, channel, result.ok ? 'ok' : 'fail', result.error || null, p.title || null));
     }
   }
   if (stmts.length) await env.DB.batch(stmts);
@@ -97,10 +110,6 @@ async function sendAll(sub, papers, medai, dateStr, env) {
   return out;
 }
 
-function dedupeById(papers) {
-  const seen = new Set();
-  return papers.filter((p) => (seen.has(p.id) ? false : (seen.add(p.id), true)));
-}
 
 function isDeliveryMinute(now, deliveryTime, tz) {
   const fmt = new Intl.DateTimeFormat('en-GB', {
