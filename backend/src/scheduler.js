@@ -1,12 +1,15 @@
-import { fetchArxivPapers } from './arxiv.js';
+import { fetchArxivRss } from './arxiv.js';
+import { ARXIV_MED_CATS } from './sources.js';
 import { rankPapers } from './ranker.js';
 import { summarize } from './summarizer.js';
 import { pushEmail, pushTelegram, pushServerChan } from './push.js';
 import { renderEmailHtml, renderMarkdown } from './render.js';
 import { fetchMedaiCandidates, medaiSlots, selectMedai, wantsMedai } from './medai.js';
 import { SentIndex } from './dedup.js';
+import { once } from './memo.js';
 
 const FRESH_WINDOW_HOURS = 36;
+const CATCHUP_MINUTES = 120;
 
 export async function runDailyPush(env) {
   const { results: subs } = await env.DB
@@ -16,7 +19,16 @@ export async function runDailyPush(env) {
 
   for (const sub of subs) {
     try {
-      if (!isDeliveryMinute(now, sub.delivery_time, sub.timezone)) continue;
+      const late = minutesSinceDelivery(now, sub.delivery_time, sub.timezone);
+      // On time, plus catch-up retries every 15 min for 2 h if nothing went out.
+      if (late === null || late > CATCHUP_MINUTES || late % 15 !== 0) continue;
+      if (late > 0) {
+        const since = new Date(now.getTime() - late * 60000).toISOString().slice(0, 19).replace('T', ' ');
+        const done = await env.DB.prepare('SELECT 1 FROM sends WHERE subscription_id = ? AND sent_at >= ? LIMIT 1')
+          .bind(sub.id, since).first();
+        if (done) continue;
+        console.log(`subscription ${sub.id}: catch-up attempt (+${late} min)`);
+      }
       await processOne(sub, now, env);
     } catch (err) {
       console.error(`subscription ${sub.id} failed:`, err?.stack || err);
@@ -37,12 +49,22 @@ async function processOne(sub, now, env) {
   // Matches by version-less arXiv id and by fuzzy title (preprint vs journal version).
   const sent = new SentIndex(sentRows.results);
 
+  // One RSS request covers the main feed and the medical-AI arXiv candidates.
+  const rssCats = [...arxivCats, ...(wantsMedai(allCats) ? ARXIV_MED_CATS : [])];
+
   let top = [];
+  let papers = [];
   if (arxivCats.length) {
-    const papers = await fetchArxivPapers(arxivCats, 100);
+    try {
+      papers = await fetchArxivRss(rssCats);
+    } catch (e) {
+      // Don't let one source sink the whole email (journals may still have papers).
+      console.error(`subscription ${sub.id}: arXiv feed failed:`, e?.message || e);
+    }
+    const wanted = new Set(arxivCats);
     const fresh = papers.filter((p) => {
       const t = p.published ? new Date(p.published) : null;
-      return t && t >= cutoff;
+      return t && t >= cutoff && p.categories.some((c) => wanted.has(c));
     });
     for (const p of rankPapers(fresh, sub.keywords || '', fresh.length)) {
       if (top.length >= sub.top_n) break;
@@ -55,7 +77,7 @@ async function processOne(sub, now, env) {
   let medai = [];
   if (wantsMedai(allCats)) {
     // Higher venue first, so a journal version wins over its arXiv preprint.
-    const fetched = (await fetchMedaiCandidates(allCats, env, now))
+    const fetched = (await fetchMedaiCandidates(allCats, env, now, rssCats))
       .sort((a, b) => (b.venue?.score || 0) - (a.venue?.score || 0));
     const batch = new SentIndex();
     const candidates = [];
@@ -71,7 +93,8 @@ async function processOne(sub, now, env) {
 
   if (sub.summary_lang !== 'none') {
     for (const p of [...top, ...medai]) {
-      const res = await summarize(p, sub.summary_lang, env.ANTHROPIC_API_KEY);
+      // Shared across subscribers in this invocation (subrequest budget).
+      const res = await once(`sum:${sub.summary_lang}:${p.id}`, () => summarize(p, sub.summary_lang, env.ANTHROPIC_API_KEY));
       if (res?.ok) p.aiSummary = res.text;
       else if (res?.error) p.aiError = res.error;
     }
@@ -111,14 +134,18 @@ async function sendAll(sub, papers, medai, dateStr, env) {
 }
 
 
-function isDeliveryMinute(now, deliveryTime, tz) {
+// Minutes elapsed since today's delivery time in the subscriber's timezone,
+// or null if it hasn't come yet.
+export function minutesSinceDelivery(now, deliveryTime, tz) {
   const fmt = new Intl.DateTimeFormat('en-GB', {
     timeZone: tz, hour12: false, hour: '2-digit', minute: '2-digit',
   });
   const parts = fmt.formatToParts(now);
-  const hh = parts.find((p) => p.type === 'hour')?.value;
-  const mm = parts.find((p) => p.type === 'minute')?.value;
-  return `${hh}:${mm}` === deliveryTime;
+  const cur = Number(parts.find((p) => p.type === 'hour')?.value) % 24 * 60 + Number(parts.find((p) => p.type === 'minute')?.value);
+  const [h, m] = (deliveryTime || '').split(':').map(Number);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+  const diff = cur - (h * 60 + m);
+  return diff >= 0 ? diff : null;
 }
 
 function formatDateInTz(now, tz) {

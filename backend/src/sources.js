@@ -89,7 +89,7 @@ export function journalInfo(isoAbbrev, fullTitle) {
 }
 
 // arXiv query for medical-AI preprints.
-const ARXIV_MED_CATS = ['cs.CV', 'eess.IV', 'cs.LG', 'cs.AI', 'cs.CL', 'cs.IR', 'cs.RO', 'eess.SP', 'physics.med-ph'];
+export const ARXIV_MED_CATS = ['cs.CV', 'eess.IV', 'cs.LG', 'cs.AI', 'cs.CL', 'cs.IR', 'cs.RO', 'eess.SP', 'physics.med-ph'];
 const ARXIV_MED_TERMS = [
   'medical', 'clinical', 'ultrasound', 'echocardiography', 'pathology', 'histopathology',
   'radiology', 'MRI', '"computed tomography"', 'endoscopy', 'fundus', 'mammography',

@@ -1,9 +1,10 @@
 // "医学智能" feed: top-journal papers (PubMed) + medical-AI arXiv papers
 // accepted at top venues, scored by venue tier + the subscriber's keywords.
-import { fetchArxivQuery } from './arxiv.js';
+import { fetchArxivRss, fillArxivMeta } from './arxiv.js';
 import { fetchPubmedPapers } from './pubmed.js';
-import { MEDAI_CONF, MEDAI_JOURNALS, buildArxivMedQuery, detectVenue, isMedical, isMedicalJournalPaper, medicalRelevance } from './sources.js';
+import { ARXIV_MED_CATS, MEDAI_CONF, MEDAI_JOURNALS, detectVenue, isMedical, isMedicalJournalPaper, medicalRelevance } from './sources.js';
 import { rankPapers } from './ranker.js';
+import { once } from './memo.js';
 import { enrichVenuesFromS2 } from './s2.js';
 
 export function wantsMedai(categories) {
@@ -14,6 +15,10 @@ export function wantsMedai(categories) {
 // back further than the main feed; the `sends` table prevents repeats.
 const MEDAI_ARXIV_WINDOW_HOURS = 96;
 
+// Free Workers plan: 50 subrequests per invocation, shared by every subscriber
+// due in that minute — so only the most relevant preprints get an OAI lookup.
+const META_LOOKUPS = 16;
+
 // Fixed number of medical-AI papers per email, independent of top_n.
 export const MEDAI_SLOTS = 8;
 
@@ -22,13 +27,13 @@ export function medaiSlots() {
 }
 
 // Returns candidate papers (unranked) for the selected medai sources.
-export async function fetchMedaiCandidates(categories, env, now = new Date()) {
+export async function fetchMedaiCandidates(categories, env, now = new Date(), rssCats = ARXIV_MED_CATS) {
   const freshCutoff = new Date(now.getTime() - MEDAI_ARXIV_WINDOW_HOURS * 3600 * 1000);
   const tasks = [];
   if (categories.includes(MEDAI_JOURNALS)) {
     // PubMed's [tiab] filter is loose for broad journals (Science, TPAMI …), so
     // re-check that those papers are actually medical.
-    tasks.push(fetchPubmedPapers(env)
+    tasks.push(once('pubmed', () => fetchPubmedPapers(env))
       .then((papers) => papers.filter((p) => !p.broadJournal || isMedicalJournalPaper(p)))
       .catch((e) => {
       console.error('PubMed fetch failed:', e?.message || e);
@@ -36,15 +41,22 @@ export async function fetchMedaiCandidates(categories, env, now = new Date()) {
     }));
   }
   if (categories.includes(MEDAI_CONF)) {
-    tasks.push(fetchArxivQuery(buildArxivMedQuery(), 150)
+    // Venues: OAI comments / journal-ref for the most medical preprints, then
+    // Semantic Scholar. Shared by all subscribers in this invocation.
+    const med = new Set(ARXIV_MED_CATS);
+    tasks.push(once(`arxiv-med:${[...new Set(rssCats)].sort()}`, () => fetchArxivRss(rssCats)
       .then((papers) => papers
-        .filter((p) => p.published && new Date(p.published) >= freshCutoff && isMedical(p))
-        .map((p) => ({ ...p, venue: detectVenue(p.comment, p.journalRef), source: 'arxiv-med' })))
+        .filter((p) => p.published && new Date(p.published) >= freshCutoff
+          && p.categories.some((c) => med.has(c)) && isMedical(p))
+        .map((p) => ({ ...p, source: 'arxiv-med' })))
       .then(async (papers) => {
+        const top = [...papers].sort((a, b) => medicalRelevance(b) - medicalRelevance(a)).slice(0, META_LOOKUPS);
+        const withMeta = await fillArxivMeta(top);
+        for (const p of papers) p.venue = detectVenue(p.comment, p.journalRef);
         const n = await enrichVenuesFromS2(papers, env);
-        if (n) console.log(`Semantic Scholar added venues for ${n} arXiv paper(s)`);
+        console.log(`arXiv medical: ${papers.length} papers, ${withMeta} with comments, S2 venues ${n}`);
         return papers;
-      })
+      }))
       .catch((e) => {
         console.error('arXiv medical fetch failed:', e?.message || e);
         return [];
