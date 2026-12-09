@@ -1,10 +1,15 @@
-import { fetchArxivPapers } from './arxiv.js';
+import { fetchArxivRss } from './arxiv.js';
+import { ARXIV_MED_CATS } from './sources.js';
 import { rankPapers } from './ranker.js';
 import { summarize } from './summarizer.js';
 import { pushEmail, pushTelegram, pushServerChan } from './push.js';
 import { renderEmailHtml, renderMarkdown } from './render.js';
+import { fetchMedaiCandidates, medaiSlots, selectMedai, wantsMedai } from './medai.js';
+import { SentIndex } from './dedup.js';
+import { once } from './memo.js';
 
 const FRESH_WINDOW_HOURS = 36;
+const CATCHUP_MINUTES = 120;
 
 export async function runDailyPush(env) {
   const { results: subs } = await env.DB
@@ -14,7 +19,16 @@ export async function runDailyPush(env) {
 
   for (const sub of subs) {
     try {
-      if (!isDeliveryMinute(now, sub.delivery_time, sub.timezone)) continue;
+      const late = minutesSinceDelivery(now, sub.delivery_time, sub.timezone);
+      // On time, plus catch-up retries every 15 min for 2 h if nothing went out.
+      if (late === null || late > CATCHUP_MINUTES || late % 15 !== 0) continue;
+      if (late > 0) {
+        const since = new Date(now.getTime() - late * 60000).toISOString().slice(0, 19).replace('T', ' ');
+        const done = await env.DB.prepare('SELECT 1 FROM sends WHERE subscription_id = ? AND sent_at >= ? LIMIT 1')
+          .bind(sub.id, since).first();
+        if (done) continue;
+        console.log(`subscription ${sub.id}: catch-up attempt (+${late} min)`);
+      }
       await processOne(sub, now, env);
     } catch (err) {
       console.error(`subscription ${sub.id} failed:`, err?.stack || err);
@@ -23,71 +37,115 @@ export async function runDailyPush(env) {
 }
 
 async function processOne(sub, now, env) {
-  const cats = JSON.parse(sub.categories);
-  const papers = await fetchArxivPapers(cats, 100);
-
+  const allCats = JSON.parse(sub.categories);
+  // "medai:*" entries are pseudo-categories that enable the medical-AI feed.
+  const arxivCats = allCats.filter((c) => !c.startsWith('medai:'));
   const cutoff = new Date(now.getTime() - FRESH_WINDOW_HOURS * 3600 * 1000);
-  const fresh = papers.filter((p) => {
-    const t = p.published ? new Date(p.published) : null;
-    return t && t >= cutoff;
-  });
 
-  const sent = await env.DB
-    .prepare('SELECT paper_id FROM sends WHERE subscription_id = ?')
+  const sentRows = await env.DB
+    .prepare('SELECT paper_id, title FROM sends WHERE subscription_id = ?')
     .bind(sub.id)
     .all();
-  const sentSet = new Set(sent.results.map((r) => r.paper_id));
-  const unsent = fresh.filter((p) => !sentSet.has(p.id));
+  // Matches by version-less arXiv id and by fuzzy title (preprint vs journal version).
+  const sent = new SentIndex(sentRows.results);
 
-  const top = rankPapers(unsent, sub.keywords || '', sub.top_n);
-  if (top.length === 0) return;
+  // One RSS request covers the main feed and the medical-AI arXiv candidates.
+  const rssCats = [...arxivCats, ...(wantsMedai(allCats) ? ARXIV_MED_CATS : [])];
+
+  let top = [];
+  let papers = [];
+  if (arxivCats.length) {
+    try {
+      papers = await fetchArxivRss(rssCats);
+    } catch (e) {
+      // Don't let one source sink the whole email (journals may still have papers).
+      console.error(`subscription ${sub.id}: arXiv feed failed:`, e?.message || e);
+    }
+    const wanted = new Set(arxivCats);
+    const fresh = papers.filter((p) => {
+      const t = p.published ? new Date(p.published) : null;
+      return t && t >= cutoff && p.categories.some((c) => wanted.has(c));
+    });
+    for (const p of rankPapers(fresh, sub.keywords || '', fresh.length)) {
+      if (top.length >= sub.top_n) break;
+      if (sent.has(p)) continue;
+      top.push(p);
+      sent.add(p.id, p.title);
+    }
+  }
+
+  let medai = [];
+  if (wantsMedai(allCats)) {
+    // Higher venue first, so a journal version wins over its arXiv preprint.
+    const fetched = (await fetchMedaiCandidates(allCats, env, now, rssCats))
+      .sort((a, b) => (b.venue?.score || 0) - (a.venue?.score || 0));
+    const batch = new SentIndex();
+    const candidates = [];
+    for (const p of fetched) {
+      if (sent.has(p) || batch.has(p)) continue;
+      batch.add(p.id, p.title);
+      candidates.push(p);
+    }
+    medai = selectMedai(candidates, sub.keywords || '', medaiSlots());
+  }
+
+  if (top.length === 0 && medai.length === 0) return;
 
   if (sub.summary_lang !== 'none') {
-    for (const p of top) {
-      const res = await summarize(p, sub.summary_lang, env.ANTHROPIC_API_KEY);
+    for (const p of [...top, ...medai]) {
+      // Shared across subscribers in this invocation (subrequest budget).
+      const res = await once(`sum:${sub.summary_lang}:${p.id}`, () => summarize(p, sub.summary_lang, env.ANTHROPIC_API_KEY));
       if (res?.ok) p.aiSummary = res.text;
       else if (res?.error) p.aiError = res.error;
     }
   }
 
   const dateStr = formatDateInTz(now, sub.timezone);
-  const dispatch = await sendAll(sub, top, dateStr, env);
+  const dispatch = await sendAll(sub, top, medai, dateStr, env);
 
   const stmts = [];
-  for (const p of top) {
+  for (const p of [...top, ...medai]) {
     for (const [channel, result] of Object.entries(dispatch)) {
       stmts.push(env.DB.prepare(`
-        INSERT OR IGNORE INTO sends (subscription_id, paper_id, channel, status, error)
-        VALUES (?, ?, ?, ?, ?)
-      `).bind(sub.id, p.id, channel, result.ok ? 'ok' : 'fail', result.error || null));
+        INSERT OR IGNORE INTO sends (subscription_id, paper_id, channel, status, error, title)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).bind(sub.id, p.id, channel, result.ok ? 'ok' : 'fail', result.error || null, p.title || null));
     }
   }
   if (stmts.length) await env.DB.batch(stmts);
 }
 
-async function sendAll(sub, papers, dateStr, env) {
+async function sendAll(sub, papers, medai, dateStr, env) {
   const out = {};
-  const subject = `每日 arXiv · ${dateStr} · ${papers.length} 篇`;
+  const total = papers.length + medai.length;
+  const subject = medai.length
+    ? `每日论文 · ${dateStr} · ${total} 篇（医学智能 ${medai.length}）`
+    : `每日 arXiv · ${dateStr} · ${total} 篇`;
   if (sub.email) {
-    out.email = await pushEmail(sub.email, subject, renderEmailHtml(papers, dateStr), env);
+    out.email = await pushEmail(sub.email, subject, renderEmailHtml(papers, dateStr, medai), env);
   }
   if (sub.telegram_chat_id) {
-    out.telegram = await pushTelegram(sub.telegram_chat_id, renderMarkdown(papers, dateStr), env);
+    out.telegram = await pushTelegram(sub.telegram_chat_id, renderMarkdown(papers, dateStr, medai), env);
   }
   if (sub.serverchan_key) {
-    out.serverchan = await pushServerChan(sub.serverchan_key, subject, renderMarkdown(papers, dateStr));
+    out.serverchan = await pushServerChan(sub.serverchan_key, subject, renderMarkdown(papers, dateStr, medai));
   }
   return out;
 }
 
-function isDeliveryMinute(now, deliveryTime, tz) {
+
+// Minutes elapsed since today's delivery time in the subscriber's timezone,
+// or null if it hasn't come yet.
+export function minutesSinceDelivery(now, deliveryTime, tz) {
   const fmt = new Intl.DateTimeFormat('en-GB', {
     timeZone: tz, hour12: false, hour: '2-digit', minute: '2-digit',
   });
   const parts = fmt.formatToParts(now);
-  const hh = parts.find((p) => p.type === 'hour')?.value;
-  const mm = parts.find((p) => p.type === 'minute')?.value;
-  return `${hh}:${mm}` === deliveryTime;
+  const cur = Number(parts.find((p) => p.type === 'hour')?.value) % 24 * 60 + Number(parts.find((p) => p.type === 'minute')?.value);
+  const [h, m] = (deliveryTime || '').split(':').map(Number);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+  const diff = cur - (h * 60 + m);
+  return diff >= 0 ? diff : null;
 }
 
 function formatDateInTz(now, tz) {

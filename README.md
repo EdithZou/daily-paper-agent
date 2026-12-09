@@ -231,7 +231,7 @@ by Claude Haiku 4.5, sent via Resend:
 web/ (static page) ──POST /api/subscribe──▶ backend/ (Cloudflare Worker + D1)
                                                   │
                                                   ▼ cron every minute
-                                          fetch arXiv → rank by keywords
+                                          fetch arXiv RSS + PubMed → rank
                                           → summarize via Claude Haiku
                                           → email via Resend (+ optional
                                             Telegram / Server酱)
@@ -252,6 +252,30 @@ web/ (static page) ──POST /api/subscribe──▶ backend/ (Cloudflare Worke
 | `backend/src/render.js` | HTML email layout + Markdown for chat channels |
 | `backend/schema.sql` | D1 schema: `subscriptions` + `sends` (per-paper-per-channel dedup) |
 | `backend/wrangler.toml` | D1 binding, cron trigger, non-secret vars (`EMAIL_FROM`, `ALLOWED_ORIGIN`) |
+
+### Medical-AI Feed (医学智能精选)
+
+Two extra source chips in the subscription form append a separate section
+to the daily email, similar to what WeChat accounts covering medical AI
+push. They are stored as pseudo-categories in `subscriptions.categories`,
+so no schema change is needed:
+
+| Chip | Source | What it picks |
+|------|--------|---------------|
+| `medai:journals` | PubMed E-utilities (last 7 days by Entrez date) | IEEE TMI, Medical Image Analysis, NEJM AI, Radiology: AI, IEEE JBHI (all papers); Science / Sci Transl Med / Sci Robot / Sci Adv, IEEE TPAMI / TBME / TIP / TNNLS / TCYB / TVCG / TNSRE / T-MRB / TRPMS / TBioCAS, Nature / Nat Med / Nat Biomed Eng / Nat Mach Intell / Nat Commun / Nat Methods / npj Digit Med / Lancet Digit Health / NEJM / Lancet / JAMA / JAMA Netw Open / JAMIA / Cell Rep Med / UMB (AI + medical/health papers only, re-checked locally) |
+| `medai:conf` | Today's arXiv RSS (cs.CV, eess.IV, cs.LG, cs.AI, cs.CL, cs.IR, cs.RO, eess.SP, physics.med-ph), filtered locally to medical-AI + AI-for-healthcare (imaging, EHR, clinical notes, ECG/EEG, wearables…) | Papers whose arXiv comment / journal_ref (fetched via OAI-PMH for the 16 most medical preprints) says they were accepted at MICCAI, CVPR/ICCV/ECCV, NeurIPS/ICLR/ICML, AAAI/IJCAI/KDD, ACL/EMNLP/NAACL/WWW/SIGIR, CHIL/ML4H, ICRA/IROS/RSS/CoRL, WACV/BMVC/ACCV, IPCAI/ICASSP, ACM MM, IEEE Trans (TBME/TIP/TUFFC/…), RA-L, TPAMI, TMI, MedIA, NEJM AI, Nature-family… ("submitted to", workshops and challenges score lower) |
+
+arXiv papers whose comment names no venue are looked up once per run via
+the Semantic Scholar batch API (keyless; `SEMANTIC_SCHOLAR_API_KEY` secret
+optional), which catches camera-ready versions posted without a comment.
+
+Slots: a fixed 8 per email (`MEDAI_SLOTS` in `medai.js`), split evenly between journals and
+conferences, ranked by venue tier + your keywords; about a third of the
+slots are reserved for non-imaging AI-for-healthcare papers (EHR, clinical
+LLMs, risk prediction, wearables) so imaging papers don't crowd them out. Journal lists, venue
+patterns and scores live in `backend/src/sources.js`. NCBI limits keyless clients per IP and Cloudflare egress IPs are shared, so
+PubMed calls retry on 429 and are never edge-cached; setting the free
+`NCBI_API_KEY` Worker secret (per-key limit) makes this reliable.
 
 ### Deploy the Worker
 
@@ -323,15 +347,20 @@ End-to-end flow when a subscriber's `delivery_time` ticks in their `timezone`:
 1. **Cron fires** (`* * * * *`) → `scheduled()` in `backend/src/index.js` runs
    `runDailyPush(env)` (`scheduler.js:9`).
 2. **Match the minute** — for each row in `subscriptions WHERE active = 1`,
-   `isDeliveryMinute()` formats `now` in the subscriber's IANA timezone and
-   compares `HH:MM` to `delivery_time`. Non-matching subscriptions skip.
-3. **Fetch arXiv** (`arxiv.js`) — last 100 papers across the subscriber's
-   `categories`, with edge cache (`cf.cacheTtl: 600`) and retry on 429/5xx.
-4. **Freshness + dedup** — keep papers published in the last 36 h
-   (`FRESH_WINDOW_HOURS`), drop any `paper_id` already in `sends` for this
-   subscription.
+   `minutesSinceDelivery()` compares `now` in the subscriber's IANA timezone
+   with `delivery_time`. It runs on time, then retries every 15 min for 2 h
+   if nothing was sent yet (catch-up after a failed run).
+3. **Fetch arXiv** (`arxiv.js`) — the export API returns 403 since
+   2026-12, so papers come from `rss.arxiv.org` (everything announced today;
+   empty on weekends). One request per run, shared by all subscribers; each
+   source fails independently so one outage doesn't sink the email.
+4. **Freshness + dedup** (`dedup.js`) — keep papers from the last 36 h
+   (`FRESH_WINDOW_HOURS`); drop anything already sent to this subscriber,
+   matched by version-less arXiv id or fuzzy title (Jaccard ≥ 0.75, so a
+   v2 or the journal version of a preprint isn't sent again).
 5. **Rank** (`ranker.js`) — keyword hits in title score 3, in abstract 1;
-   tiebreak by `published`; slice to `top_n`.
+   `a & b` requires every term (e.g. `ultrasound & imu`); terms of ≤ 4
+   letters match whole words. Tiebreak by `published`; slice to `top_n`.
 6. **Summarize** (`summarizer.js`) — if `summary_lang` is `zh` or `en` and
    `ANTHROPIC_API_KEY` is set, call Claude Haiku 4.5 for a 1–2 sentence
    summary per paper. Falls back to no-summary if the key is missing or the
