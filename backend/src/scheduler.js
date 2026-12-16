@@ -7,9 +7,11 @@ import { renderEmailHtml, renderMarkdown } from './render.js';
 import { fetchMedaiCandidates, medaiSlots, selectMedai, wantsMedai } from './medai.js';
 import { SentIndex } from './dedup.js';
 import { once } from './memo.js';
+import { MIN_RELEVANCE, profileOf, scorePapers, screenTitles } from './rerank.js';
 
 const FRESH_WINDOW_HOURS = 36;
 const CATCHUP_MINUTES = 120;
+const MEDAI_MIN_RELEVANCE = 4;
 
 export async function runDailyPush(env) {
   const { results: subs } = await env.DB
@@ -52,6 +54,7 @@ async function processOne(sub, now, env) {
   // One RSS request covers the main feed and the medical-AI arXiv candidates.
   const rssCats = [...arxivCats, ...(wantsMedai(allCats) ? ARXIV_MED_CATS : [])];
 
+  const profile = profileOf(sub);
   let top = [];
   let papers = [];
   if (arxivCats.length) {
@@ -66,9 +69,26 @@ async function processOne(sub, now, env) {
       const t = p.published ? new Date(p.published) : null;
       return t && t >= cutoff && p.categories.some((c) => wanted.has(c));
     });
-    for (const p of rankPapers(fresh, sub.keywords || '', fresh.length)) {
+    const ranked = rankPapers(fresh.filter((p) => !sent.has(p)), sub.keywords || '', fresh.length);
+    let picks = ranked;
+    if (profile && env.ANTHROPIC_API_KEY && ranked.length) {
+      try {
+        // Claude screens every title, then reads the shortlist's abstracts.
+        const short = await screenTitles(ranked, profile, env);
+        const cands = [
+          ...ranked.filter((p) => short.has(p.id)),
+          ...ranked.filter((p) => !short.has(p.id) && p.score >= 3).slice(0, 10),
+        ];
+        await scorePapers(cands, profile, env);
+        picks = cands.filter((p) => p.relevance >= MIN_RELEVANCE)
+          .sort((a, b) => b.relevance - a.relevance || b.score - a.score);
+      } catch (e) {
+        console.error(`subscription ${sub.id}: LLM rerank failed, using keywords:`, e?.message || e);
+      }
+    }
+    for (const p of picks) {
       if (top.length >= sub.top_n) break;
-      if (sent.has(p)) continue;
+      if (sent.has(p)) continue; // near-duplicate of a paper picked above
       top.push(p);
       sent.add(p.id, p.title);
     }
@@ -86,7 +106,17 @@ async function processOne(sub, now, env) {
       batch.add(p.id, p.title);
       candidates.push(p);
     }
-    medai = selectMedai(candidates, sub.keywords || '', medaiSlots());
+    let pool = candidates;
+    if (profile && env.ANTHROPIC_API_KEY && candidates.length) {
+      try {
+        await scorePapers(candidates, profile, env);
+        // Broad medical-AI papers score ~4-6 by the profile; drop the unrelated.
+        pool = candidates.filter((p) => p.relevance >= MEDAI_MIN_RELEVANCE);
+      } catch (e) {
+        console.error(`subscription ${sub.id}: LLM scoring of medai failed, using keywords:`, e?.message || e);
+      }
+    }
+    medai = selectMedai(pool, sub.keywords || '', medaiSlots());
   }
 
   if (top.length === 0 && medai.length === 0) return;

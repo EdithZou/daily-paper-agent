@@ -69,8 +69,12 @@ export async function fetchMedaiCandidates(categories, env, now = new Date(), rs
 // conferences (arXiv) so neither crowds the other out; arXiv preprints
 // without a top venue only fill remaining slots when they match keywords.
 export function selectMedai(candidates, keywords, slots) {
+  // kwScore = Claude's 0-10 relevance when available, else keyword hits.
   const scored = rankPapers(candidates, keywords, candidates.length)
-    .map((p) => ({ ...p, kwScore: p.score, score: p.score + (p.venue?.score || 0) + medicalRelevance(p) }));
+    .map((p) => {
+      const kw = typeof p.relevance === 'number' ? p.relevance : p.score;
+      return { ...p, kwScore: kw, score: kw + (p.venue?.score || 0) + medicalRelevance(p) };
+    });
   const byScore = (a, b) => b.score - a.score || (b.published || '').localeCompare(a.published || '');
   // Accepted / published venues score >= 3; "submitted to X", workshops and challenges score lower.
   const isTopVenue = (p) => p.venue && p.venue.score >= 3;

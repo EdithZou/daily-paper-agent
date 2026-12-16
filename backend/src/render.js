@@ -31,7 +31,10 @@ function venueBadge(p) {
 function renderItemHtml(p, n) {
   const matchLine = formatMatches(p.matches);
   const hasRelevance = matchLine || (typeof p.score === 'number' && p.score > 0);
-  const relevanceHtml = hasRelevance ? `
+  const relevanceHtml = p.reason ? `
+      <div style="font-size:12px;color:#0369a1;background:#f0f9ff;border-left:3px solid #38bdf8;padding:4px 8px;margin:6px 0;border-radius:3px">
+        推荐理由：${escapeHtml(p.reason)} · 相关性 ${p.relevance}/10
+      </div>` : hasRelevance ? `
       <div style="font-size:12px;color:#0369a1;background:#f0f9ff;border-left:3px solid #38bdf8;padding:4px 8px;margin:6px 0;border-radius:3px">
         ${escapeHtml(matchLine || '')}${matchLine && typeof p.score === 'number' ? ' · ' : ''}${typeof p.score === 'number' ? `相关性分 ${p.score}` : ''}
       </div>` : '';
@@ -82,7 +85,9 @@ function renderItemMd(p, n) {
   const authors = escapeMd(authorsLine(p.authors));
   const matchLine = formatMatches(p.matches);
   const hasRelevance = matchLine || (typeof p.score === 'number' && p.score > 0);
-  const relevance = hasRelevance
+  const relevance = p.reason
+    ? `\n_${escapeMd(`推荐理由：${p.reason} · 相关性 ${p.relevance}/10`)}_`
+    : hasRelevance
     ? `\n_${escapeMd([matchLine, typeof p.score === 'number' ? `分数 ${p.score}` : ''].filter(Boolean).join(' · '))}_`
     : '';
   const summary = p.aiSummary
