@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
   serverchan_key TEXT,
   categories TEXT NOT NULL,
   keywords TEXT,
+  profile TEXT,
   delivery_time TEXT NOT NULL,
   timezone TEXT NOT NULL,
   top_n INTEGER NOT NULL,
